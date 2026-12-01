@@ -132,7 +132,9 @@ jobs:
         call-ref: ${{ inputs.ref }}
     - name: Install Rust
       if: ${{ !cancelled() && steps.gate.outputs.cargo == 'true' && steps.gate.conclusion == 'success' }}
-      uses: dtolnay/rust-toolchain@1.85
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: "1.85"
     - name: Cache Rust
       if: ${{ !cancelled() && steps.gate.outputs.cargo == 'true' && steps.gate.conclusion == 'success' }}
       uses: Swatinem/rust-cache@v2
