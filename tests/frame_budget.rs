@@ -36,11 +36,11 @@ async fn concurrent_readers_share_one_budget() {
     assert_eq!(available, 8 - accounted);
 
     let failing_wire = wire(&vec![b'b'; available + 1]);
-    let mut failing = FramedReader::new_with_budget(&failing_wire[..], limit(8), budget.clone());
+    let mut failing = FramedReader::with_budget(&failing_wire[..], limit(8), budget.clone());
     assert_exhausted(failing.read().await);
 
     let fitting_wire = wire(&vec![b'c'; available]);
-    let mut fitting = FramedReader::with_shared_budget(&fitting_wire[..], limit(8), &budget);
+    let mut fitting = FramedReader::with_budget(&fitting_wire[..], limit(8), &budget);
     let fitting_frame = fitting.read().await.expect("fitting frame").expect("frame");
     assert_eq!(fitting_frame.as_bytes(), vec![b'c'; available]);
     assert_eq!(budget.used(), 8);
@@ -149,7 +149,7 @@ async fn frame_and_budgeted_buffer_release_accounting_on_drop() {
         .expect("frame")
         .expect("payload");
     assert!(budget.used() > 0);
-    let vector = frame.into_budgeted().into_vec();
+    let vector = frame.into_budgeted_bytes().into_vec();
     assert_eq!(vector, b"vector");
     assert_eq!(budget.used(), 0);
 }
@@ -163,7 +163,7 @@ async fn recycling_preserves_accounting_until_reader_release() {
     let accounted = budget.used();
     let buffer = frame.into_budgeted_bytes();
     reader
-        .recycle_budgeted(buffer)
+        .recycle(buffer)
         .expect("transfer reservation to reader");
     assert_eq!(budget.used(), accounted);
 
@@ -226,4 +226,57 @@ async fn frame_limit_is_checked_before_shared_reservation() {
         .expect("payload");
     assert_eq!(frame.as_bytes(), b"uncapped");
     assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn recycling_replaces_reserved_spares_without_leaking_charge() {
+    let budget = FrameBudget::new(8);
+    let bytes = wire(b"");
+    let mut reader = FramedReader::with_budget(&bytes[..], limit(8), &budget);
+
+    reader
+        .recycle(Vec::with_capacity(8))
+        .expect("initial spare");
+    assert_eq!(budget.used(), 8);
+    reader.recycle(Vec::with_capacity(3)).expect("shrink spare");
+    assert_eq!(budget.used(), 3);
+    reader.recycle(Vec::with_capacity(8)).expect("grow spare");
+    assert_eq!(budget.used(), 8);
+    drop(reader);
+    assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn recycling_a_frame_transfers_its_reservation_in_one_call() {
+    let budget = FrameBudget::new(8);
+    let bytes = wire(b"abcde");
+    let mut reader = FramedReader::with_budget(&bytes[..], limit(8), &budget);
+    let frame = reader.read().await.expect("frame").expect("payload");
+    let accounted = budget.used();
+    reader.recycle(frame).expect("recycle frame");
+    assert_eq!(budget.used(), accounted);
+    drop(reader);
+    assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn recycling_onto_another_budget_recharges_before_release() {
+    let first_budget = FrameBudget::new(8);
+    let second_budget = FrameBudget::new(8);
+    let first_wire = wire(b"abcd");
+    let second_wire = wire(b"wxyz");
+
+    let mut source = FramedReader::with_budget(&second_wire[..], limit(8), &second_budget);
+    let frame = source.read().await.expect("frame").expect("payload");
+    let buffer = frame.into_budgeted_bytes();
+    let buffer_capacity = buffer.capacity();
+    assert!(second_budget.used() > 0);
+
+    let mut target = FramedReader::with_budget(&first_wire[..], limit(8), &first_budget);
+    target.recycle(Vec::with_capacity(6)).expect("held spare");
+    target.recycle(buffer).expect("transfer budget");
+    assert_eq!(second_budget.used(), 0);
+    assert_eq!(first_budget.used(), buffer_capacity);
+    drop(target);
+    assert_eq!(first_budget.used(), 0);
 }

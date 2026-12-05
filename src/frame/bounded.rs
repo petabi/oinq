@@ -130,9 +130,8 @@ impl std::error::Error for FrameError {
 /// A budget bounds the combined capacity of payload buffers owned by opted-in
 /// [`FramedReader`]s, frames they return, and [`BudgetedBuffer`]s callers retain.
 /// Create one budget and pass it to each reader with [`FramedReader::with_budget`]
-/// or [`FramedReader::new_with_budget`]. Readers created with
-/// [`FramedReader::new`] do not use a shared budget and retain their previous
-/// behavior.
+/// Readers created with [`FramedReader::new`] do not use a shared budget and
+/// retain their previous behavior.
 ///
 /// Readers reserve capacity before allocating or growing a payload buffer, after
 /// checking the per-frame [`FrameLimit`]. If the remaining budget cannot satisfy
@@ -146,7 +145,8 @@ impl std::error::Error for FrameError {
 /// [`BudgetedBuffer::into_vec`], when a reader is dropped, or when its retained
 /// buffer is replaced through [`FramedReader::recycle`]. Use
 /// [`Frame::into_budgeted_bytes`] to retain ownership without ending the
-/// reservation early.
+/// reservation early; converting a budgeted frame with [`Frame::into_bytes`]
+/// releases the reservation, so a later `recycle` has to reserve it again.
 #[derive(Clone, Debug)]
 pub struct FrameBudget {
     inner: Arc<BudgetInner>,
@@ -172,12 +172,6 @@ impl FrameBudget {
         }
     }
 
-    /// Creates a budget with the same meaning as [`Self::new`].
-    #[must_use]
-    pub fn with_limit(bytes: usize) -> Self {
-        Self::new(bytes)
-    }
-
     /// Returns the configured capacity limit in bytes.
     #[must_use]
     pub fn limit(&self) -> usize {
@@ -194,12 +188,6 @@ impl FrameBudget {
     #[must_use]
     pub fn available(&self) -> usize {
         self.inner.limit.saturating_sub(self.used())
-    }
-
-    /// Returns the capacity that can still be reserved in bytes.
-    #[must_use]
-    pub fn remaining(&self) -> usize {
-        self.available()
     }
 
     fn lock_used(&self) -> std::sync::MutexGuard<'_, usize> {
@@ -235,18 +223,6 @@ impl From<&FrameBudget> for FrameBudget {
         budget.clone()
     }
 }
-
-/// A named alias for [`FrameBudget`].
-pub type ReceiveBufferBudget = FrameBudget;
-
-/// A named alias for [`FrameBudget`].
-pub type SharedFrameBudget = FrameBudget;
-
-/// A named alias for [`FrameBudget`].
-pub type SharedBudget = FrameBudget;
-
-/// A named alias for [`FrameBudget`].
-pub type BufferBudget = FrameBudget;
 
 impl PartialEq for FrameBudget {
     fn eq(&self, other: &Self) -> bool {
@@ -309,10 +285,8 @@ impl Drop for Reservation {
 /// [`FrameBudget`] until the buffer is released.
 ///
 /// Obtain one from a budgeted [`Frame`] with [`Frame::into_budgeted_bytes`] or
-/// [`Frame::into_budgeted`] and hold it for as long as the allocation should
-/// remain accounted. Pass it back to [`FramedReader::recycle`] or
-/// [`FramedReader::recycle_budgeted`] to reuse it without releasing the
-/// reservation between the frame and reader.
+/// [`FramedReader::recycle`] to reuse it without releasing the reservation
+/// between the frame and reader.
 #[derive(Debug)]
 pub struct BudgetedBuffer {
     bytes: Vec<u8>,
@@ -368,12 +342,6 @@ impl BudgetedBuffer {
         self.reservation = None;
         mem::take(&mut self.bytes)
     }
-
-    /// Converts the buffer into an unaccounted `Vec`, releasing its reservation.
-    #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.into_vec()
-    }
 }
 
 impl AsRef<[u8]> for BudgetedBuffer {
@@ -405,12 +373,11 @@ impl From<BudgetedBuffer> for Vec<u8> {
     }
 }
 
-/// A named alias for [`BudgetedBuffer`].
-pub type BudgetedBytes = BudgetedBuffer;
-
 /// An owned payload. Decoded values may borrow from this frame.
-/// Return its buffer with [`Self::into_bytes`] and [`FramedReader::recycle`]
-/// to reuse the allocation; subsequent reads never overwrite a live frame.
+/// Return a budgeted reader's allocation with [`Self::into_budgeted_bytes`] and
+/// [`FramedReader::recycle`] to reuse it without releasing the reservation.
+/// [`Self::into_bytes`] releases any reservation before the caller recycles the
+/// bare `Vec`. Subsequent reads never overwrite a live frame.
 #[derive(Debug)]
 pub struct Frame {
     bytes: Vec<u8>,
@@ -471,19 +438,6 @@ impl Frame {
         BudgetedBuffer { bytes, reservation }
     }
 
-    /// Transfers the payload allocation while retaining any shared-budget
-    /// accounting. This is an alias for [`Self::into_budgeted_bytes`].
-    #[must_use]
-    pub fn into_budgeted(self) -> BudgetedBuffer {
-        self.into_budgeted_bytes()
-    }
-
-    /// Transfers the payload allocation while retaining any shared-budget
-    /// accounting. This is an alias for [`Self::into_budgeted_bytes`].
-    #[must_use]
-    pub fn into_budgeted_buffer(self) -> BudgetedBuffer {
-        self.into_budgeted_bytes()
-    }
     /// Decodes a prefix using bincode 2 standard serde encoding.
     ///
     /// Trailing payload bytes are permitted. Use [`Self::decode_strict`] to
@@ -519,6 +473,12 @@ impl Frame {
     }
     fn decode_inner<'a, T: Deserialize<'a>>(&'a self) -> Result<(T, usize), FrameError> {
         super::decode::decode(&self.bytes, self.limit.get()).map_err(FrameError::Decode)
+    }
+}
+
+impl From<Frame> for BudgetedBuffer {
+    fn from(frame: Frame) -> Self {
+        frame.into_budgeted_bytes()
     }
 }
 
@@ -569,20 +529,6 @@ impl<R> FramedReader<R> {
         reader
     }
 
-    /// Takes ownership of the I/O object with a required payload limit and a
-    /// shared receive-buffer [`FrameBudget`]. This is an alias for
-    /// [`Self::with_budget`].
-    pub fn new_with_budget(io: R, limit: FrameLimit, budget: impl Into<FrameBudget>) -> Self {
-        Self::with_budget(io, limit, budget)
-    }
-
-    /// Takes ownership of the I/O object with a required payload limit and a
-    /// shared receive-buffer [`FrameBudget`]. This is an alias for
-    /// [`Self::with_budget`].
-    pub fn with_shared_budget(io: R, limit: FrameLimit, budget: impl Into<FrameBudget>) -> Self {
-        Self::with_budget(io, limit, budget)
-    }
-
     fn reserve_payload(&mut self, length: usize) -> Result<(), FrameError> {
         let Some(budget) = self.budget.clone() else {
             return Ok(());
@@ -623,13 +569,17 @@ impl<R> FramedReader<R> {
 
     /// Supplies a spare allocation for future frames. May be called only between frames.
     ///
-    /// Pass a previous frame's [`Frame::into_bytes`] or
-    /// [`Frame::into_budgeted_bytes`] result to reuse its buffer. A
-    /// [`BudgetedBuffer`] transfers its reservation to this reader without first
-    /// releasing it when the buffer belongs to the same shared budget. A plain
-    /// `Vec` is accounted by its capacity when this reader uses a shared budget.
-    /// Without recycling, each successful read transfers its allocation to the
-    /// returned frame and the next read allocates a new buffer.
+    /// Pass a budgeted reader's [`Frame::into_budgeted_bytes`] result (or the
+    /// [`Frame`] itself) to reuse its buffer without releasing the reservation
+    /// first. Use [`Frame::into_bytes`] only for an unshared reader: it returns
+    /// a bare `Vec` whose capacity must be reserved again, so a concurrent
+    /// reader can take the capacity first and make this call return
+    /// [`FrameError::BudgetExhausted`]. A [`BudgetedBuffer`] transfers its
+    /// reservation to this reader without first releasing it when the buffer
+    /// belongs to the same shared budget. A plain `Vec` is accounted by its
+    /// capacity when this reader uses a shared budget. Without recycling, each
+    /// successful read transfers its allocation to the returned frame and the
+    /// next read allocates a new buffer.
     /// # Errors
     /// Returns `Pending` during a read, `Poisoned` after an error, or
     /// `BudgetExhausted` when a shared budget cannot account the new buffer.
@@ -643,49 +593,68 @@ impl<R> FramedReader<R> {
         let mut buffer = buffer.into();
         let capacity = buffer.bytes.capacity();
         let incoming = buffer.reservation.take();
-        let reservation = match self.budget.clone() {
-            None => {
-                drop(incoming);
-                self.reservation = None;
-                None
-            }
-            Some(budget) => match incoming {
-                Some(existing)
-                    if existing.budget.same_as(&budget) && existing.bytes == capacity =>
-                {
-                    self.reservation = None;
-                    Some(existing)
-                }
-                other => {
-                    drop(other);
-                    if capacity == 0 {
-                        self.reservation = None;
-                        None
-                    } else if let Some(current) = self.reservation.as_mut() {
-                        current.try_set_capacity(capacity)?;
-                        self.reservation.take()
-                    } else {
-                        Some(budget.try_reserve(capacity)?)
+        // Free the displaced allocation before its charge becomes available,
+        // and keep an incoming reservation charged until its allocation is
+        // either re-accounted or freed.
+        let displaced = mem::take(&mut self.payload);
+        let held = self.reservation.take();
+
+        let Some(budget) = self.budget.clone() else {
+            drop(displaced);
+            drop(held);
+            self.payload = buffer.bytes;
+            drop(incoming);
+            return Ok(());
+        };
+
+        match incoming {
+            Some(mut existing) if existing.budget.same_as(&budget) => {
+                drop(displaced);
+                drop(held);
+                if existing.bytes != capacity {
+                    if let Err(e) = existing.try_set_capacity(capacity) {
+                        drop(buffer.bytes);
+                        return Err(e);
                     }
                 }
-            },
-        };
+                self.payload = buffer.bytes;
+                self.reservation = Some(existing);
+            }
+            incoming => {
+                if capacity == 0 {
+                    drop(displaced);
+                    drop(held);
+                    self.payload = buffer.bytes;
+                    self.reservation = None;
+                    drop(incoming);
+                } else if let Some(mut current) = held {
+                    drop(displaced);
+                    if let Err(e) = current.try_set_capacity(capacity) {
+                        drop(buffer.bytes);
+                        drop(incoming);
+                        return Err(e);
+                    }
+                    self.payload = buffer.bytes;
+                    self.reservation = Some(current);
+                    drop(incoming);
+                } else {
+                    let reservation = match budget.try_reserve(capacity) {
+                        Ok(reservation) => reservation,
+                        Err(e) => {
+                            drop(buffer.bytes);
+                            drop(incoming);
+                            return Err(e);
+                        }
+                    };
+                    drop(displaced);
+                    self.payload = buffer.bytes;
+                    self.reservation = Some(reservation);
+                    drop(incoming);
+                }
+            }
+        }
         // Retain initialized bytes so the next resize only zeroes any growth.
-        self.payload = buffer.bytes;
-        self.reservation = reservation;
         Ok(())
-    }
-
-    /// Recycles a budgeted buffer, preserving its reservation across the
-    /// transfer when the buffer belongs to the same shared budget.
-    ///
-    /// This is equivalent to calling [`Self::recycle`] with a
-    /// [`BudgetedBuffer`].
-    /// # Errors
-    /// Returns `Pending` during a read, `Poisoned` after an error, or
-    /// `BudgetExhausted` when a shared budget cannot account the buffer.
-    pub fn recycle_budgeted(&mut self, buffer: BudgetedBuffer) -> Result<(), FrameError> {
-        self.recycle(buffer)
     }
     /// Releases the I/O object. Any retained partial frame state is discarded.
     pub fn into_inner(self) -> R {
