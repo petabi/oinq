@@ -27,9 +27,58 @@
 //!
 //! Each read returns an owned [`Frame`]. Decoded values may borrow from it, and
 //! subsequent reads do not invalidate its bytes. Return its allocation with
-//! [`Frame::into_bytes`] and [`FramedReader::recycle`] between frames to reuse
-//! it; without recycling, the next frame gets a new buffer. Writers retain and
-//! reuse their serialization buffer.
+//! [`Frame::into_budgeted_bytes`] and [`FramedReader::recycle`] between frames
+//! to reuse it without releasing shared-budget accounting, or with
+//! [`Frame::into_bytes`] for an unshared reader; without recycling, the next
+//! frame gets a new buffer. Writers retain and reuse their serialization buffer.
+//!
+//! # Shared receive-buffer budgets
+//!
+//! Create a [`FrameBudget`] and pass the same value or reference to multiple
+//! readers with [`FramedReader::with_budget`]. The budget bounds the combined
+//! capacity of their payload buffers. Readers created with [`FramedReader::new`]
+//! keep the previous behavior and are not capped by a shared budget unless
+//! callers opt in.
+//!
+//! For an opted-in reader, the per-frame [`FrameLimit`] is checked first, then
+//! the required buffer capacity is reserved before allocation or growth. If the
+//! remaining shared capacity cannot satisfy the reservation,
+//! [`FramedReader::read`] returns [`FrameError::BudgetExhausted`] immediately
+//! rather than waiting for another reader. A reservation that exactly matches
+//! the remaining capacity is accepted. This error, like other read errors,
+//! poisons the reader because its frame was partially consumed.
+//!
+//! Reservations cover buffer capacity, not only initialized payload bytes, and
+//! follow the allocation through partial reads, cancellation, returned frames,
+//! and recycling. Capacity becomes available when the accounted buffer is
+//! released. [`Frame::into_bytes`] and [`BudgetedBuffer::into_vec`] release it
+//! immediately; dropping the frame, buffer, or reader also releases it. Use
+//! [`Frame::into_budgeted_bytes`] to retain ownership of a budgeted allocation
+//! without ending its accounting early, then pass that [`BudgetedBuffer`] to
+//! [`FramedReader::recycle`] to transfer the reservation back to a reader.
+//!
+//! ```
+//! # async fn example() -> Result<(), oinq::frame::FrameError> {
+//! use oinq::frame::{FrameBudget, FrameLimit, FramedReader};
+//!
+//! let limit = FrameLimit::new(1024)?;
+//! let budget = FrameBudget::new(4096);
+//! let first_bytes = [0, 0, 0, 2, b'o', b'k'];
+//! let second_bytes = [0, 0, 0, 1, b'!'];
+//! let mut first = FramedReader::with_budget(first_bytes.as_slice(), limit, &budget);
+//! let mut second = FramedReader::with_budget(second_bytes.as_slice(), limit, &budget);
+//!
+//! let frame = first.read().await?.expect("first frame");
+//! assert_eq!(frame.as_bytes(), b"ok");
+//! let buffer = frame.into_budgeted_bytes();
+//! assert!(budget.used() > 0);
+//! first.recycle(buffer)?;
+//! drop(first);
+//! assert_eq!(budget.used(), 0);
+//! assert_eq!(second.read().await?.expect("second frame").as_bytes(), b"!");
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! # EOF, errors, and cancellation
 //!
@@ -75,7 +124,10 @@ mod decode;
 
 use std::{io, mem};
 
-pub use bounded::{Frame, FrameError, FrameLimit, FramePart, FramedReader, FramedWriter};
+pub use bounded::{
+    BudgetedBuffer, Frame, FrameBudget, FrameError, FrameLimit, FramePart, FramedReader,
+    FramedWriter,
+};
 use quinn::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 

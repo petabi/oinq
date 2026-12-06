@@ -8,7 +8,7 @@ use futures::FutureExt;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-use super::{FrameError, FrameLimit, FramePart, FramedReader, FramedWriter};
+use super::{FrameBudget, FrameError, FrameLimit, FramePart, FramedReader, FramedWriter};
 
 fn limit(n: usize) -> FrameLimit {
     FrameLimit::new(n).unwrap()
@@ -379,4 +379,38 @@ async fn cancellation_during_underlying_flush_retains_pending_frame() {
     ready.set(true);
     writer.flush().await.unwrap();
     assert_eq!(writer.into_inner().bytes, b"\0\0\0\x01x");
+}
+
+#[tokio::test]
+async fn shared_budget_exhaustion_precedes_allocation_and_growth() {
+    let budget = FrameBudget::new(4);
+    let mut reader = FramedReader::with_budget(&b"\0\0\0\x05abcde"[..], limit(8), &budget);
+    assert!(matches!(
+        reader.read().await,
+        Err(FrameError::BudgetExhausted { .. })
+    ));
+    assert_eq!(reader.payload.capacity(), 0);
+    assert_eq!(budget.used(), 0);
+    assert!(matches!(reader.read().await, Err(FrameError::Poisoned)));
+
+    let budget = FrameBudget::new(5);
+    let mut reader = FramedReader::with_budget(&b"\0\0\0\x06abcdef"[..], limit(8), &budget);
+    reader.recycle(Vec::with_capacity(3)).unwrap();
+    assert_eq!(budget.used(), 3);
+    assert!(matches!(
+        reader.read().await,
+        Err(FrameError::BudgetExhausted { .. })
+    ));
+    assert_eq!(reader.payload.capacity(), 3);
+    assert_eq!(budget.used(), 3);
+
+    let mut other = FramedReader::with_budget(&b"\0\0\0\x02ab"[..], limit(8), &budget);
+    let frame = other.read().await.unwrap().unwrap();
+    assert_eq!(frame.as_bytes(), b"ab");
+    let buffer = frame.into_budgeted_bytes();
+    assert_eq!(budget.used(), 3 + buffer.capacity());
+    drop(reader);
+    assert_eq!(budget.used(), buffer.capacity());
+    drop(buffer);
+    assert_eq!(budget.used(), 0);
 }
