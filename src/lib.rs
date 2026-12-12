@@ -18,3 +18,5 @@ pub use transport::{
     TransportClose, TransportCloseKind, TransportCode, TransportError, TransportErrorKind,
     TransportOptions,
 };
+
+mod codec;

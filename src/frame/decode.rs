@@ -1,5 +1,5 @@
-//! Serde allocation guards layered over bincode's standard wire decoder.
-// Bincode's serde adapter does not claim container allocations. Hide its size
+//! Serde allocation guards layered over the wincode wire decoder.
+// The Serde adapter does not claim container allocations. Hide its size
 // hints, validate declared counts before visiting, and charge elements before
 // deserializing them. This bounds ordinary serde collections, including ZSTs.
 use std::{cell::Cell, fmt, mem};
@@ -11,18 +11,14 @@ use serde::de::{
 pub(super) fn decode<'de, T: serde::Deserialize<'de>>(
     bytes: &'de [u8],
     limit: usize,
-) -> Result<(T, usize), bincode::error::DecodeError> {
-    // Bincode accepts only compile-time limits. Keep its byte accounting bounded
-    // by the wire maximum; Guard enforces the caller's runtime allocation budget,
-    // including collection counts that bincode's serde adapter does not claim.
+) -> Result<(T, usize), serde_wincode::DecodeError> {
     let budget = Cell::new(limit);
-    bincode::serde::seed_decode_from_slice(
+    crate::codec::decode_seed(
+        bytes,
         Seed {
             seed: std::marker::PhantomData::<T>,
             budget: &budget,
         },
-        bytes,
-        bincode::config::standard().with_limit::<{ u32::MAX as usize }>(),
     )
 }
 
@@ -88,7 +84,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Guard<'_, D> {
     forward_deserialize!(deserialize_str; false);
 
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        // Bincode's owned path allocates from the declared length before
+        // The owned path allocates from the declared length before
         // visiting. Borrow from the frame instead, charge the shared budget,
         // then create the owned value and preserve the requested callback.
         self.inner.deserialize_str(Guard {
