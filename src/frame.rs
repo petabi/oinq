@@ -13,7 +13,10 @@
 //! buffer. Writers check raw payload sizes and cap serialization before sending
 //! any header bytes.
 //!
-//! Serialized bodies use bincode 2's standard configuration with serde.
+//! Serialized bodies use wincode's Serde adapter with bincode 2-compatible
+//! little-endian variable-width integers, sequence lengths, and enum tags.
+//! As with bincode, Serde's self-describing `deserialize_any` and sequences
+//! serialized without a known length are unsupported.
 //! [`Frame::decode`] permits trailing bytes for prefix decoding;
 //! [`Frame::decode_strict`] requires the entire payload to be consumed.
 //! Both apply the configured limit to collection allocation claims and
@@ -135,7 +138,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// `buf` will be filled with the message data excluding the 4-byte length
 /// header.
-/// Deserialization uses bincode 2's standard configuration with serde and
+/// Deserialization uses wincode's Serde adapter with bincode 2-compatible little-endian variable-width integers and
 /// permits trailing bytes after the decoded value.
 ///
 /// # Errors
@@ -146,7 +149,7 @@ where
     T: Deserialize<'b>,
 {
     recv_raw(recv, buf).await?;
-    bincode::serde::borrow_decode_from_slice(buf, bincode::config::standard())
+    crate::codec::decode(buf)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         .map(|(value, _)| value)
 }
@@ -192,7 +195,7 @@ where
     T: Serialize,
 {
     buf.resize(mem::size_of::<u32>(), 0);
-    bincode::serde::encode_into_std_write(msg, buf, bincode::config::standard())
+    crate::codec::encode(msg, &mut *buf)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let len =
         u32::try_from(buf.len() - 4).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

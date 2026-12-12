@@ -70,9 +70,9 @@ pub enum FrameError {
     /// An original transport error, preserved without converting it to EOF.
     Io(io::Error),
     /// Serialization failed before transmission.
-    Encode(bincode::error::EncodeError),
+    Encode(serde_wincode::EncodeError),
     /// Deserialization failed or exceeded its allocation budget.
-    Decode(bincode::error::DecodeError),
+    Decode(serde_wincode::DecodeError),
     /// Strict decoding left unconsumed payload bytes.
     TrailingBytes { consumed: usize, length: usize },
     /// A frame is in progress and cannot be replaced.
@@ -438,7 +438,7 @@ impl Frame {
         BudgetedBuffer { bytes, reservation }
     }
 
-    /// Decodes a prefix using bincode 2 standard serde encoding.
+    /// Decodes a prefix using wincode Serde encoding with bincode 2-compatible variable-width integers.
     ///
     /// Trailing payload bytes are permitted. Use [`Self::decode_strict`] to
     /// require whole-frame decoding. The decoded value may borrow from this frame.
@@ -798,7 +798,7 @@ impl<W> FramedWriter<W> {
     }
     /// Serializes into a capped, reusable buffer without transmitting bytes.
     ///
-    /// Uses bincode 2's standard configuration with serde.
+    /// Uses wincode's Serde adapter with bincode 2-compatible little-endian variable-width integers.
     /// # Errors
     /// Serialization and size errors write no header and leave the writer reusable.
     /// Returns `Pending` if a prior frame still needs to be flushed.
@@ -810,8 +810,7 @@ impl<W> FramedWriter<W> {
             limit: self.limit.get(),
             exceeded: false,
         };
-        let result =
-            bincode::serde::encode_into_std_write(value, &mut capped, bincode::config::standard());
+        let result = crate::codec::encode(value, &mut capped);
         if capped.exceeded {
             return Err(FrameError::TooLarge {
                 length: self.limit.get().saturating_add(1),
