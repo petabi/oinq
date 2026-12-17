@@ -947,9 +947,7 @@ mod tests {
             "unexpected transport config: {debug}"
         );
 
-        // Quinn exposes no getter for the congestion controller factory and omits
-        // it from TransportConfig's Debug output. Build uses cubic_config()
-        // directly, so verify its Debug output carries the required window.
+        // Quinn exposes no getter for the congestion controller factory.
         let cubic = format!("{:?}", cubic_config());
         assert_eq!(cubic, "CubicConfig { initial_window: 32000 }");
     }
