@@ -355,6 +355,14 @@ fn varint(value: u64) -> Result<quinn::VarInt, TransportError> {
 /// `None` or a timeout below one millisecond disables the local idle timeout;
 /// keepalive must be positive and shorter than an enabled idle timeout.
 /// Peers negotiate the effective idle timeout.
+///
+/// Every built transport config also fixes `crypto_buffer_size` at 65,536 bytes
+/// and uses Cubic congestion control with an initial window of 32,000 bytes.
+/// These are not configurable: ML-DSA-87 certificate chains make the server's
+/// first handshake flight larger than Quinn's 16 KiB crypto buffer default, and
+/// the larger Cubic initial window allows that flight to complete without
+/// stalling. Other deployments retain the same values; only initial send volume
+/// grows.
 #[derive(Clone, Debug)]
 pub struct TransportOptions {
     /// Periodic traffic to prevent idle expiry; disabled by default.
@@ -439,9 +447,17 @@ impl TransportOptions {
             .max_concurrent_uni_streams(varint(self.max_concurrent_uni_streams)?)
             .stream_receive_window(varint(self.stream_receive_window)?)
             .receive_window(varint(self.receive_window)?)
-            .send_window(self.send_window);
+            .send_window(self.send_window)
+            .crypto_buffer_size(65_536)
+            .congestion_controller_factory(Arc::new(cubic_config()));
         Ok(config)
     }
+}
+
+fn cubic_config() -> quinn::congestion::CubicConfig {
+    let mut config = quinn::congestion::CubicConfig::default();
+    config.initial_window(32_000);
+    config
 }
 
 /// Cloneable endpoint handle. Explicit close affects all its connections.
@@ -913,5 +929,28 @@ impl AsyncRead for RecvStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         AsyncRead::poll_read(Pin::new(&mut self.inner), cx, buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TransportOptions, cubic_config};
+
+    #[test]
+    fn build_sets_crypto_buffer_and_cubic_initial_window() {
+        let config = TransportOptions::default()
+            .build()
+            .expect("default options build");
+        let debug = format!("{config:?}");
+        assert!(
+            debug.contains("crypto_buffer_size: 65536"),
+            "unexpected transport config: {debug}"
+        );
+
+        // Quinn exposes no getter for the congestion controller factory and omits
+        // it from TransportConfig's Debug output. Build uses cubic_config()
+        // directly, so verify its Debug output carries the required window.
+        let cubic = format!("{:?}", cubic_config());
+        assert_eq!(cubic, "CubicConfig { initial_window: 32000 }");
     }
 }
