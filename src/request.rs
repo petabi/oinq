@@ -9,14 +9,14 @@ use crate::{frame, message};
 
 /// Parses the arguments of a request.
 ///
-/// Uses bincode 2's standard configuration with serde. The result may borrow
+/// Uses wincode's Serde adapter with bincode 2-compatible little-endian variable-width integers. The result may borrow
 /// from `args`, and trailing bytes after the decoded value are permitted.
 ///
 /// # Errors
 ///
 /// Returns an error if the arguments could not be deserialized.
 pub fn parse_args<'de, T: Deserialize<'de>>(args: &'de [u8]) -> io::Result<T> {
-    bincode::serde::borrow_decode_from_slice(args, bincode::config::standard())
+    crate::codec::decode(args)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         .map(|(value, _)| value)
 }

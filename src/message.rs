@@ -1,9 +1,9 @@
 //! Functions and errors for handling messages.
 //!
 //! Requests use a four-byte big-endian frame length, followed by a four-byte
-//! little-endian request code and a body serialized using bincode 2's standard
-//! configuration with serde. [`recv_request_raw`] returns the code and remaining
-//! body bytes separately. Responses encode a `Result` using the same bincode
+//! little-endian request code and a body serialized using wincode's
+//! bincode 2-compatible variable-width configuration with Serde. [`recv_request_raw`] returns the code and remaining
+//! body bytes separately. Responses encode a `Result` using the same wincode
 //! configuration. These helpers retain their existing wire format and use the
 //! original Quinn framing functions; bounded framing is available in [`frame`].
 
@@ -61,7 +61,7 @@ where
 {
     buf.clear();
     buf.extend_from_slice(&code.into().to_le_bytes());
-    bincode::serde::encode_into_std_write(body, buf, bincode::config::standard())
+    crate::codec::encode(body, &mut *buf)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     frame::send_raw(send, buf).await?;
     buf.clear();
