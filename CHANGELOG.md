@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.2](https://github.com/petabi/oinq/compare/0.15.1...0.15.2) - 2026-12-30
+
+### Other
+
+- *(deps)* bump actions/create-github-app-token from 3.4.0 to 3.5.0 ([#137](https://github.com/petabi/oinq/pull/137))
+
 ## [0.15.1](https://github.com/petabi/oinq/compare/0.15.0...0.15.1) - 2026-12-17
 
 ### Fixed
